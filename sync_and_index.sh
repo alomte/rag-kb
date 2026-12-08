@@ -21,7 +21,8 @@ FILTER_FILE="${PROJECT_DIR}/rag-filters.txt"
 VENV_PYTHON="${PROJECT_DIR}/.venv/bin/python"
 INDEXER_PY="${PROJECT_DIR}/indexer.py"
 LOCK_FILE="/tmp/rag-kb-sync.lock"
-RCLONE_REMOTE="rag-combined:"
+GDRIVE_REMOTE="gdrive-ro:"
+ONEDRIVE_REMOTE="onedrive:"
 MAX_LOG_BYTES=$((5 * 1024 * 1024))
 MAX_ROTATED_LOGS=3
 
@@ -31,8 +32,9 @@ usage() {
     cat <<'EOF'
 Usage: sync_and_index.sh [--dry-run] [--help]
 
-Synchronize Google Drive and OneDrive documents via rclone (rag-combined:)
-into /mnt/vm-storage/rag-docs and update the SQLite RAG index.
+Synchronize Google Drive (gdrive-ro: -> gdrive/) and OneDrive (onedrive: -> onedrive/)
+into /mnt/vm-storage/rag-docs (leaving local-only subfolders such as manual/ untouched)
+and update the SQLite RAG index.
 
 Options:
   --dry-run   Preview rclone sync and run indexer.py --dry-run without modifying files or index.
@@ -111,6 +113,42 @@ if not found:
     log "[INFO] Ollama OK and model '${EMBED_MODEL}' is available."
 }
 
+sync_remote() {
+    local remote="$1"
+    local dest="$2"
+    shift 2
+
+    local -a rclone_cmd=(
+        rclone sync "$remote" "$dest"
+        --filter-from "$FILTER_FILE"
+        --ignore-case
+        --delete-excluded
+        "$@"
+    )
+    if (( DRY_RUN )); then
+        rclone_cmd+=(--dry-run)
+    fi
+
+    if rclone listremotes | grep -Fxq "$remote"; then
+        if (( ! DRY_RUN )); then
+            mkdir -p "$dest"
+        fi
+        log "[INFO] Found remote '${remote}'. Executing: ${rclone_cmd[*]}"
+        "${rclone_cmd[@]}"
+        log "[INFO] rclone sync finished for '${remote}'."
+    else
+        if (( DRY_RUN )); then
+            log "[NOTICE] rclone remote '${remote}' is not configured yet (pre-OAuth dry-run)."
+            log "[NOTICE] Follow ${PROJECT_DIR}/docs/rclone_setup.md to configure gdrive-ro and onedrive."
+            log "[DRY-RUN] Exact rclone sync command preview:"
+            log "  ${rclone_cmd[*]}"
+        else
+            log "[ERROR] rclone remote '${remote}' is not configured. See ${PROJECT_DIR}/docs/rclone_setup.md."
+            return 1
+        fi
+    fi
+}
+
 run_pipeline() {
     log "[INFO] Starting rag-kb sync_and_index (dry_run=${DRY_RUN})"
 
@@ -130,32 +168,8 @@ run_pipeline() {
         return 1
     fi
 
-    local -a rclone_cmd=(
-        rclone sync "$RCLONE_REMOTE" "$DOCS_ROOT"
-        --filter-from "$FILTER_FILE"
-        --ignore-case
-        --delete-excluded
-        --drive-export-formats docx,xlsx,pptx
-    )
-    if (( DRY_RUN )); then
-        rclone_cmd+=(--dry-run)
-    fi
-
-    if rclone listremotes | grep -Fxq "$RCLONE_REMOTE"; then
-        log "[INFO] Found remote '${RCLONE_REMOTE}'. Executing: ${rclone_cmd[*]}"
-        "${rclone_cmd[@]}"
-        log "[INFO] rclone sync finished."
-    else
-        if (( DRY_RUN )); then
-            log "[NOTICE] rclone remote '${RCLONE_REMOTE}' is not configured yet (pre-OAuth dry-run)."
-            log "[NOTICE] Follow ${PROJECT_DIR}/docs/rclone_setup.md to configure gdrive-ro, onedrive, and rag-combined."
-            log "[DRY-RUN] Exact rclone sync command preview:"
-            log "  ${rclone_cmd[*]}"
-        else
-            log "[ERROR] rclone remote '${RCLONE_REMOTE}' is not configured. See ${PROJECT_DIR}/docs/rclone_setup.md."
-            return 1
-        fi
-    fi
+    sync_remote "$GDRIVE_REMOTE" "${DOCS_ROOT}/gdrive" --drive-export-formats docx,xlsx,pptx
+    sync_remote "$ONEDRIVE_REMOTE" "${DOCS_ROOT}/onedrive"
 
     if [[ ! -x "$VENV_PYTHON" ]]; then
         log "[ERROR] Python interpreter not found or not executable: $VENV_PYTHON"

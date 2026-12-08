@@ -149,9 +149,10 @@ def create_mcp_server(*, log_level: str = "INFO") -> MCPServer:
         name="rag-kb",
         title="RAG Knowledgebase",
         instructions=(
-            "Read-only hybrid BM25 + vector search over personal Google Drive and OneDrive documents. "
-            "Use search_knowledgebase to find relevant snippets, get_chunk_context to read surrounding "
-            "chunks from the same document, and kb_stats to inspect indexed document counts."
+            "Read-only hybrid BM25 + vector search over personal Google Drive, OneDrive, and local "
+            "manual documents. Use search_knowledgebase to find relevant snippets, get_chunk_context "
+            "to read surrounding chunks from the same document, and kb_stats to inspect indexed "
+            "document counts."
         ),
         log_level=log_level,  # type: ignore[arg-type]
     )
@@ -171,7 +172,8 @@ def create_mcp_server(*, log_level: str = "INFO") -> MCPServer:
         description=(
             "Search indexed personal documents using hybrid BM25 keyword search + vector cosine "
             "similarity fused via Reciprocal Rank Fusion (RRF). Optionally filter by source_origin "
-            "('gdrive' or 'onedrive') and/or file extension (e.g. '.pdf', '.docx')."
+            "(e.g. 'gdrive', 'onedrive', 'manual', or any top-level docs subfolder) and/or file "
+            "extension (e.g. '.pdf', '.docx')."
         ),
         annotations=_READ_ONLY_ANNOTATIONS,
         structured_output=False,

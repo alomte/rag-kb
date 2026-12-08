@@ -25,7 +25,6 @@ from schema import (
     OLLAMA_URL,
     SKIPPED_ENCRYPTED_LOG,
     SUPPORTED_EXTENSIONS,
-    VALID_SOURCES,
     get_connection,
     init_db,
     serialize_f32,
@@ -164,14 +163,23 @@ def compute_sha256(path: Path) -> str:
 
 
 def discover_files(docs_root: Path) -> list[DiscoveredFile]:
-    """Walk DOCS_ROOT/{gdrive,onedrive} read-only and collect supported files."""
+    """Walk top-level DOCS_ROOT subfolders (e.g. gdrive, onedrive, manual) read-only."""
     supported = set(SUPPORTED_EXTENSIONS)
     discovered: list[DiscoveredFile] = []
 
-    for source in VALID_SOURCES:
-        source_dir = docs_root / source
-        if not source_dir.is_dir():
-            continue
+    if not docs_root.is_dir():
+        return discovered
+
+    source_dirs = sorted(
+        (
+            entry
+            for entry in docs_root.iterdir()
+            if entry.is_dir() and not entry.name.startswith(".")
+        ),
+        key=lambda p: p.name,
+    )
+    for source_dir in source_dirs:
+        source = source_dir.name
 
         for root, dirnames, filenames in os.walk(source_dir, followlinks=False):
             dirnames.sort()

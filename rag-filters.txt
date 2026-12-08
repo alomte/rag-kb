@@ -3,8 +3,8 @@
 # Exclude OneDrive's locked Personal Vault before include rules.
 # Keep include rules (+ *.ext) before the catch-all exclude (- *).
 
-- /onedrive/Personal Vault/**
-- /onedrive/EBooks/**
+- /Personal Vault/**
+- /EBooks/**
 + *.pdf
 + *.docx
 + *.doc

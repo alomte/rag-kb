@@ -19,7 +19,6 @@ from schema import (
     MAX_TOOL_RESPONSE_CHARS,
     OLLAMA_URL,
     SKIPPED_ENCRYPTED_LOG,
-    VALID_SOURCES,
     get_connection,
     serialize_f32,
 )
@@ -58,11 +57,8 @@ def escape_fts5_query(query: str) -> str:
 
 
 def _normalize_filters(source_filter: str, ext_filter: str) -> tuple[str, str, str | None]:
-    """Normalize and validate source_filter and ext_filter."""
-    src = source_filter.strip().lower()
-    if src and src not in VALID_SOURCES:
-        valid = ", ".join(VALID_SOURCES)
-        return "", "", f"Invalid source_filter {source_filter!r}. Valid values: {valid} (or empty)."
+    """Normalize source_filter and ext_filter (any top-level docs subfolder is allowed)."""
+    src = source_filter.strip()
 
     ext = ext_filter.strip().lower()
     if ext and not ext.startswith("."):
@@ -112,7 +108,7 @@ def _bm25_search(
     clauses = ["chunks_fts MATCH ?"]
     params: list[Any] = [fts_query]
     if source_filter:
-        clauses.append("c.source_origin = ?")
+        clauses.append("LOWER(c.source_origin) = LOWER(?)")
         params.append(source_filter)
     if ext_filter:
         clauses.append("c.ext = ?")
@@ -163,7 +159,7 @@ def _vector_search(
     clauses = ["v.embedding MATCH ?", "k = ?"]
     filter_params: list[Any] = []
     if source_filter:
-        clauses.append("c.source_origin = ?")
+        clauses.append("LOWER(c.source_origin) = LOWER(?)")
         filter_params.append(source_filter)
     if ext_filter:
         clauses.append("c.ext = ?")

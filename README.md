@@ -1,24 +1,21 @@
 # Personal RAG Knowledgebase (`rag-kb`)
 
-A zero-duplication, in-place personal Retrieval-Augmented Generation (RAG) pipeline on Linux (Kubuntu) that mirrors filtered documents from Google Drive and Microsoft OneDrive via `rclone combine`, builds a hybrid **SQLite FTS5 (BM25) + `sqlite-vec`** index using local Ollama embeddings (`nomic-embed-text`), and serves read-only search tools over **MCP 2.x** (`--http` Streamable HTTP and `--stdio`) to **Open WebUI**, **Antigravity**, and **Hermes Agent**.
+A zero-duplication, in-place personal Retrieval-Augmented Generation (RAG) pipeline on Linux (Kubuntu) that mirrors filtered documents from Google Drive and Microsoft OneDrive via split per-remote `rclone` syncs (preserving local-only folders such as `manual/`), builds a hybrid **SQLite FTS5 (BM25) + `sqlite-vec`** index using local Ollama embeddings (`nomic-embed-text`), and serves read-only search tools over **MCP 2.x** (`--http` Streamable HTTP and `--stdio`) to **Open WebUI**, **Antigravity**, and **Hermes Agent**.
 
 ---
 
 ## Architecture
 
 ```text
-  Google Drive (gdrive-ro)     OneDrive (onedrive)
-             \                      /
-              └── rclone combine ──┘  (rag-combined, filtered via rag-filters.txt)
-                        │
-                        ▼  nightly 02:00 IST (systemd user timer + flock)
-           /mnt/vm-storage/rag-docs/        (read-only document mirror: ~3 GB)
-             ├── gdrive/
-             └── onedrive/
-                        │
-                        ▼  indexer.py (incremental mtime/size check)
+  Google Drive (gdrive-ro)              OneDrive (onedrive)
+             │                                   │
+             ▼  rclone sync (rag-filters.txt)    ▼  rclone sync (rag-filters.txt)
+     /mnt/vm-storage/rag-docs/gdrive/    .../onedrive/      .../manual/ (local-only, untouched by rclone)
+                         \                      │               /
+                          └─────────────────────┼──────────────┘
+                                                ▼  indexer.py (incremental mtime/size check)
            • PyMuPDF + pymupdf4llm (digital PDFs)
-           • RapidOCR ONNX CPU fallback (< 40 chars/page)
+           • RapidOCR ONNX CPU fallback (< 40 chars/page, capped at MAX_OCR_PAGES=20)
            • python-docx / python-pptx / openpyxl / BeautifulSoup
                         │
                         ▼  Ollama /api/embed (nomic-embed-text, 768-dim)
@@ -38,8 +35,8 @@ A zero-duplication, in-place personal Retrieval-Augmented Generation (RAG) pipel
 ## Key Features
 
 - **Zero File Duplication:** Original synced files stay untouched in `/mnt/vm-storage/rag-docs`; `rag.db` stores only extracted text chunks, metadata, and 768-dim vectors (~200 MB for ~2.6K+ documents).
-- **Media-Filtered Cloud Sync:** `rag-filters.txt` excludes OneDrive's locked `Personal Vault`, photos, videos, archives, and binaries before transfer, mirroring only RAG-worthy document formats (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv`, `.txt`, `.md`, `.html`, `.mhtml`, `.epub`, `.rtf`) and auto-exporting Google Docs/Sheets/Slides.
-- **Selective OCR & Resilient Parsing:** Digital PDFs extract cleanly via `pymupdf4llm`; only image-only pages (`< 40` chars) invoke `rapidocr-onnxruntime` on CPU. Encrypted or unreadable PDFs are logged to `skipped_encrypted.log` without interrupting runs.
+- **Media-Filtered Cloud Sync & Local-Only Folder:** `rag-filters.txt` excludes OneDrive's locked `Personal Vault` and `EBooks`, plus photos, videos, archives, and binaries before transfer, mirroring only RAG-worthy document formats (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv`, `.txt`, `.md`, `.html`, `.mhtml`, `.epub`, `.rtf`) and auto-exporting Google Docs/Sheets/Slides. Split per-remote `rclone sync` targets keep `/mnt/vm-storage/rag-docs/manual/` (and any other local-only top-level subfolder) completely untouched while `indexer.py` indexes every top-level subfolder.
+- **Selective OCR & Resilient Parsing:** Digital PDFs extract cleanly via `pymupdf4llm`; only image-only pages (`< 40` chars) invoke `rapidocr-onnxruntime` on CPU (capped at `MAX_OCR_PAGES = 20` per PDF, logging huge scanned PDFs to `skipped_large_ocr.log`). Encrypted or unreadable PDFs are logged to `skipped_encrypted.log` without interrupting runs.
 - **Hybrid Retrieval (RRF):** Combines SQLite `FTS5` lexical matching with `sqlite-vec` cosine similarity fused via Reciprocal Rank Fusion (RRF), capped at 5,000 characters per tool response to protect local LLM context budgets.
 - **Dual-Transport MCP 2.x Server:** Serves Streamable HTTP with Bearer authentication for Dockerized Open WebUI and clean `--stdio` JSON-RPC (all logs on `stderr`) for desktop/CLI agents.
 - **Overnight Automation:** Runs via a persistent `systemd` user timer at `02:00` IST with `flock` overlap protection and an Ollama reachability pre-check.
@@ -81,7 +78,7 @@ rag-kb/
 
 | Tool | Purpose |
 | :--- | :--- |
-| `search_knowledgebase(query, source_filter="", ext_filter="", top_k=6)` | Hybrid BM25 + vector search with RRF fusion; returns snippets with `rel_path`, `source_origin`, `page_or_slide`, `chunk_id`, and score. |
+| `search_knowledgebase(query, source_filter="", ext_filter="", top_k=6)` | Hybrid BM25 + vector search with RRF fusion; filterable by `source_origin` (`gdrive`, `onedrive`, `manual`, etc.) and extension, returning snippets with `rel_path`, `source_origin`, `page_or_slide`, `chunk_id`, and score. |
 | `get_chunk_context(chunk_id, window=1)` | Fetches adjacent chunks from the same document for expanded reading. |
 | `kb_stats()` | Returns indexed file counts by origin/extension, total chunks, last sync timestamp, and skipped encrypted PDF count. |
 
