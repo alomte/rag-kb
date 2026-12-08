@@ -1,0 +1,20 @@
+# rclone --filter-from rules for rag-kb
+# Used with: --ignore-case --drive-export-formats docx,xlsx,pptx
+# Exclude OneDrive's locked Personal Vault before include rules.
+# Keep include rules (+ *.ext) before the catch-all exclude (- *).
+
+- /onedrive/Personal Vault/**
++ *.pdf
++ *.docx
++ *.doc
++ *.pptx
++ *.xlsx
++ *.xls
++ *.csv
++ *.txt
++ *.md
++ *.html
++ *.mhtml
++ *.epub
++ *.rtf
+- *

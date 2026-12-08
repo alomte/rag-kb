@@ -1,0 +1,33 @@
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    RAG_INDEX_DIR=/mnt/vm-storage/rag-index \
+    RAG_DB_PATH=/mnt/vm-storage/rag-index/rag.db \
+    RAG_MCP_HOST=0.0.0.0 \
+    RAG_MCP_PORT=8100
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir \
+    mcp==2.3.0 \
+    sqlite-vec==0.1.9 \
+    python-dotenv==1.2.4 \
+    httpx==0.29.0 \
+    uvicorn==0.56.0 \
+    starlette==1.10.0 \
+    sse-starlette==3.7.1
+
+COPY schema.py retrieval.py mcp_server.py /app/
+
+RUN useradd --create-home --uid 1000 rag \
+    && chown -R rag:rag /app
+
+USER rag
+
+EXPOSE 8100
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/healthz', timeout=3)"]
+
+CMD ["python", "/app/mcp_server.py", "--http"]

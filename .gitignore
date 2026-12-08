@@ -1,0 +1,23 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Python virtualenvs & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Local databases, logs & backups
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.bak
+*.bak.*
+
+# OS / Editor clutter
+.DS_Store
+.vscode/
+.idea/

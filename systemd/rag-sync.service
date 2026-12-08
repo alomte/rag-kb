@@ -1,0 +1,15 @@
+[Unit]
+Description=rag-kb document sync (rclone) and SQLite RAG indexer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ajit/rag-kb
+ExecStart=/home/ajit/rag-kb/sync_and_index.sh
+Environment="PATH=/home/ajit/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

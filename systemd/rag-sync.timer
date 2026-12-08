@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly rag-kb sync and index timer (02:00 IST)
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+RandomizedDelaySec=5m
+Unit=rag-sync.service
+
+[Install]
+WantedBy=timers.target

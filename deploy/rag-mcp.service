@@ -1,0 +1,26 @@
+# Optional systemd user unit for running the RAG MCP server directly on the host
+# in HTTP mode (disabled by default; use Docker Compose on ai-hub for container DNS).
+#
+# To install as a user service (when explicitly desired):
+#   mkdir -p ~/.config/systemd/user
+#   ln -sf /home/ajit/rag-kb/deploy/rag-mcp.service ~/.config/systemd/user/rag-mcp.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now rag-mcp.service
+
+[Unit]
+Description=Personal RAG Knowledgebase MCP Server (Host HTTP Mode)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ajit/rag-kb
+EnvironmentFile=/home/ajit/rag-kb/.env
+ExecStart=/home/ajit/rag-kb/.venv/bin/python /home/ajit/rag-kb/mcp_server.py --http
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

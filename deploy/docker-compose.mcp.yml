@@ -1,0 +1,26 @@
+services:
+  rag-mcp:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.mcp
+    image: rag-kb-mcp:latest
+    container_name: rag-mcp
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    ports:
+      - "127.0.0.1:8100:8100"
+    volumes:
+      - /mnt/vm-storage/rag-index:/mnt/vm-storage/rag-index:ro
+    networks:
+      - ai-hub
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  ai-hub:
+    external: true
