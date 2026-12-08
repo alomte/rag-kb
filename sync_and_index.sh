@@ -134,6 +134,7 @@ run_pipeline() {
         rclone sync "$RCLONE_REMOTE" "$DOCS_ROOT"
         --filter-from "$FILTER_FILE"
         --ignore-case
+        --delete-excluded
         --drive-export-formats docx,xlsx,pptx
     )
     if (( DRY_RUN )); then

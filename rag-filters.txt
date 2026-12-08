@@ -4,6 +4,7 @@
 # Keep include rules (+ *.ext) before the catch-all exclude (- *).
 
 - /onedrive/Personal Vault/**
+- /onedrive/EBooks/**
 + *.pdf
 + *.docx
 + *.doc

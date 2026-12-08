@@ -11,10 +11,12 @@ import pymupdf
 import pymupdf4llm
 
 from parsers import ParsedSegment, ParseResult, clean_text
-from schema import SKIPPED_ENCRYPTED_LOG
+from schema import INDEX_DIR, SKIPPED_ENCRYPTED_LOG
 
 MIN_TEXT_CHARS_FOR_SKIP_OCR = 40
+MAX_OCR_PAGES = 20
 OCR_RENDER_DPI = 200
+SKIPPED_LARGE_OCR_LOG = INDEX_DIR / "skipped_large_ocr.log"
 
 _ocr_engine = None
 
@@ -111,12 +113,59 @@ def parse_pdf(
                 )
 
         page_count = doc.page_count
-        page_texts = _extract_pages_markdown(doc)
-        segments: list[ParsedSegment] = []
+        large_ocr_log_path = (
+            skipped_log_path.parent / "skipped_large_ocr.log"
+            if skipped_log_path is not None
+            else SKIPPED_LARGE_OCR_LOG
+        )
 
+        # Fast pre-scan with raw PyMuPDF text to avoid spending minutes in layout/OCR
+        # on massive scanned books or image-only PDFs (> MAX_OCR_PAGES pages needing OCR).
+        raw_page_texts = [clean_text(doc.load_page(i).get_text("text") or "") for i in range(page_count)]
+        raw_ocr_needed = sum(
+            1 for text in raw_page_texts if len(text) < MIN_TEXT_CHARS_FOR_SKIP_OCR
+        )
+        if raw_ocr_needed > MAX_OCR_PAGES:
+            _append_skipped_log(
+                large_ocr_log_path,
+                "LARGE_OCR",
+                path,
+                f"pages_needing_ocr={raw_ocr_needed}/{page_count} exceeds MAX_OCR_PAGES={MAX_OCR_PAGES}",
+            )
+            print(
+                f"Skipping OCR for large scanned PDF ({raw_ocr_needed}/{page_count} low-text pages): {path}",
+                file=sys.stderr,
+            )
+            segments = [
+                ParsedSegment(page_or_slide=f"page {page_idx + 1}", text=text)
+                for page_idx, text in enumerate(raw_page_texts)
+                if len(text) >= MIN_TEXT_CHARS_FOR_SKIP_OCR
+            ]
+            return ParseResult(segments=segments)
+
+        page_texts = _extract_pages_markdown(doc)
+        cleaned_pages = [clean_text(page_texts.get(i, "")) for i in range(page_count)]
+        ocr_indices = [
+            i for i, text in enumerate(cleaned_pages) if len(text) < MIN_TEXT_CHARS_FOR_SKIP_OCR
+        ]
+        skip_ocr = False
+        if len(ocr_indices) > MAX_OCR_PAGES:
+            skip_ocr = True
+            _append_skipped_log(
+                large_ocr_log_path,
+                "LARGE_OCR",
+                path,
+                f"pages_needing_ocr={len(ocr_indices)}/{page_count} exceeds MAX_OCR_PAGES={MAX_OCR_PAGES}",
+            )
+            print(
+                f"Skipping OCR for large scanned PDF ({len(ocr_indices)}/{page_count} low-text pages): {path}",
+                file=sys.stderr,
+            )
+
+        segments: list[ParsedSegment] = []
         for page_idx in range(page_count):
-            raw_text = clean_text(page_texts.get(page_idx, ""))
-            if len(raw_text) < MIN_TEXT_CHARS_FOR_SKIP_OCR:
+            raw_text = cleaned_pages[page_idx]
+            if not skip_ocr and len(raw_text) < MIN_TEXT_CHARS_FOR_SKIP_OCR:
                 try:
                     page = doc.load_page(page_idx)
                     ocr_raw = clean_text(_ocr_page(page))
