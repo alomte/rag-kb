@@ -150,9 +150,12 @@ def create_mcp_server(*, log_level: str = "INFO") -> MCPServer:
         title="RAG Knowledgebase",
         instructions=(
             "Read-only hybrid BM25 + vector search over personal Google Drive, OneDrive, and local "
-            "manual documents. Use search_knowledgebase to find relevant snippets, get_chunk_context "
-            "to read surrounding chunks from the same document, and kb_stats to inspect indexed "
-            "document counts."
+            "manual documents. Only three tools exist: search_knowledgebase, get_chunk_context, "
+            "and kb_stats (there is no view_file or filesystem read tool). Use "
+            "search_knowledgebase to find relevant snippets, then call "
+            "get_chunk_context(chunk_id=<id>, window=2) using a chunk_id returned by "
+            "search_knowledgebase to read surrounding sections of that document, and kb_stats to "
+            "inspect indexed document counts."
         ),
         log_level=log_level,  # type: ignore[arg-type]
     )
@@ -175,7 +178,9 @@ def create_mcp_server(*, log_level: str = "INFO") -> MCPServer:
             "Search indexed personal documents using hybrid BM25 keyword search + vector cosine "
             "similarity fused via Reciprocal Rank Fusion (RRF). Optionally filter by source_origin "
             "(e.g. 'gdrive', 'onedrive', 'manual', or any top-level docs subfolder) and/or file "
-            "extension (e.g. '.pdf', '.docx')."
+            "extension (e.g. '.pdf', '.docx'). Only search_knowledgebase, get_chunk_context, and "
+            "kb_stats exist (no view_file tool); pass a returned chunk_id to "
+            "get_chunk_context(chunk_id=<id>, window=2) to read surrounding sections of that document."
         ),
         annotations=_READ_ONLY_ANNOTATIONS,
         structured_output=False,
