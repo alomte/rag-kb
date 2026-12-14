@@ -16,7 +16,7 @@ INDEX_DIR="${RAG_INDEX_DIR:-/mnt/vm-storage/rag-index}"
 SYNC_LOG="${RAG_SYNC_LOG:-${INDEX_DIR}/sync.log}"
 OLLAMA_URL="${OLLAMA_URL:-http://192.168.29.113:11434}"
 OLLAMA_URL="${OLLAMA_URL%/}"
-EMBED_MODEL="${EMBED_MODEL:-nomic-embed-text}"
+RAG_EMBED_MODEL="${RAG_EMBED_MODEL:-${EMBED_MODEL:-embeddinggemma-2:latest}}"
 FILTER_FILE="${PROJECT_DIR}/rag-filters.txt"
 VENV_PYTHON="${PROJECT_DIR}/.venv/bin/python"
 INDEXER_PY="${PROJECT_DIR}/indexer.py"
@@ -89,7 +89,7 @@ check_ollama() {
         py_bin="$VENV_PYTHON"
     fi
 
-    log "[INFO] Checking Ollama reachability at ${tags_url} (model: ${EMBED_MODEL})..."
+    log "[INFO] Checking Ollama reachability at ${tags_url} (model: ${RAG_EMBED_MODEL})..."
     if ! tags_json="$(curl -fsS --max-time 10 "$tags_url")"; then
         log "[ERROR] Ollama is unreachable at ${tags_url}"
         return 1
@@ -105,12 +105,12 @@ found = any(n == target or n.startswith(target + ":") for n in names if n)
 if not found:
     sys.stderr.write(f"Model {target!r} not found in Ollama /api/tags\n")
     sys.exit(1)
-' "$EMBED_MODEL" <<< "$tags_json"; then
-        log "[ERROR] Required embedding model '${EMBED_MODEL}' is missing on Ollama (${OLLAMA_URL})."
+' "$RAG_EMBED_MODEL" <<< "$tags_json"; then
+        log "[ERROR] Required embedding model '${RAG_EMBED_MODEL}' is missing on Ollama (${OLLAMA_URL})."
         return 1
     fi
 
-    log "[INFO] Ollama OK and model '${EMBED_MODEL}' is available."
+    log "[INFO] Ollama OK and model '${RAG_EMBED_MODEL}' is available."
 }
 
 sync_remote() {

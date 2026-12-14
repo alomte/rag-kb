@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 import retrieval
-from schema import DB_PATH, MCP_HOST, MCP_PATH, MCP_PORT, load_env
+from schema import DB_PATH, MCP_HOST, MCP_PATH, MCP_PORT, RAG_EMBED_DIM, RAG_EMBED_MODEL, load_env
 
 logger = logging.getLogger("rag_kb.mcp_server")
 
@@ -164,6 +164,8 @@ def create_mcp_server(*, log_level: str = "INFO") -> MCPServer:
                 "status": "ok",
                 "service": "rag-kb",
                 "db_exists": DB_PATH.is_file(),
+                "embed_model": RAG_EMBED_MODEL,
+                "embed_dim": RAG_EMBED_DIM,
             }
         )
 
@@ -213,7 +215,8 @@ def create_mcp_server(*, log_level: str = "INFO") -> MCPServer:
         name="kb_stats",
         description=(
             "Return read-only knowledgebase statistics: indexed file counts by source_origin and "
-            "extension, total chunk count, last sync timestamp, and skipped encrypted PDF count."
+            "extension, total chunk count, embed_model, embed_dim, last sync timestamp, and "
+            "skipped encrypted PDF count."
         ),
         annotations=_READ_ONLY_ANNOTATIONS,
         structured_output=False,

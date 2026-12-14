@@ -1,6 +1,6 @@
 # Personal RAG Knowledgebase (`rag-kb`)
 
-A zero-duplication, in-place personal Retrieval-Augmented Generation (RAG) pipeline on Linux (Kubuntu) that mirrors filtered documents from Google Drive and Microsoft OneDrive via split per-remote `rclone` syncs (preserving local-only folders such as `manual/`), builds a hybrid **SQLite FTS5 (BM25) + `sqlite-vec`** index using local Ollama embeddings (`nomic-embed-text`), and serves read-only search tools over **MCP 2.x** (`--http` Streamable HTTP and `--stdio`) to **Open WebUI**, **Antigravity**, and **Hermes Agent**.
+A zero-duplication, in-place personal Retrieval-Augmented Generation (RAG) pipeline on Linux (Kubuntu) that mirrors filtered documents from Google Drive and Microsoft OneDrive via split per-remote `rclone` syncs (preserving local-only folders such as `manual/`), builds a hybrid **SQLite FTS5 (BM25) + `sqlite-vec`** index using local Ollama embeddings (`embeddinggemma-2:latest`, 768-dim), provides grounded local RAG Q&A via **`gemma4-12b-rag:latest`** (`ask_gemma4.py`), and serves read-only search tools over **MCP 2.x** (`--http` Streamable HTTP and `--stdio`) to **Open WebUI**, **Antigravity**, and **Hermes Agent**.
 
 ---
 
@@ -18,12 +18,13 @@ A zero-duplication, in-place personal Retrieval-Augmented Generation (RAG) pipel
            • RapidOCR ONNX CPU fallback (< 40 chars/page, capped at MAX_OCR_PAGES=20)
            • python-docx / python-pptx / openpyxl / BeautifulSoup
                         │
-                        ▼  Ollama /api/embed (nomic-embed-text, 768-dim)
+                        ▼  Ollama /api/embed (embeddinggemma-2:latest, 768-dim, title/text prefix)
               AjMacM4 (192.168.29.113:11434)
                         │
                         ▼
            /mnt/vm-storage/rag-index/rag.db  (SQLite WAL: FTS5 + sqlite-vec)
                         │  opened strictly read-only (?mode=ro)
+                        ├──▶ ask_gemma4.py  → Ollama /api/chat (gemma4-12b-rag:latest, 32K ctx)
                         ▼
                  mcp_server.py (MCP 2.x)
                  ├── --http  → Docker ai-hub (http://rag-mcp:8100/mcp, Bearer auth) → Open WebUI
@@ -34,7 +35,7 @@ A zero-duplication, in-place personal Retrieval-Augmented Generation (RAG) pipel
 
 ## Key Features
 
-- **Zero File Duplication:** Original synced files stay untouched in `/mnt/vm-storage/rag-docs`; `rag.db` stores only extracted text chunks, metadata, and 768-dim vectors (~200 MB for ~2.6K+ documents).
+- **Zero File Duplication:** Original synced files stay untouched in `/mnt/vm-storage/rag-docs`; `rag.db` stores only extracted text chunks, metadata, and 768-dim vectors (~190 MiB for ~2.6K+ documents).
 - **Media-Filtered Cloud Sync & Local-Only Folder:** `rag-filters.txt` excludes OneDrive's locked `Personal Vault` and `EBooks`, plus photos, videos, archives, and binaries before transfer, mirroring only RAG-worthy document formats (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv`, `.txt`, `.md`, `.html`, `.mhtml`, `.epub`, `.rtf`) and auto-exporting Google Docs/Sheets/Slides. Split per-remote `rclone sync` targets keep `/mnt/vm-storage/rag-docs/manual/` (and any other local-only top-level subfolder) completely untouched while `indexer.py` indexes every top-level subfolder.
 - **Selective OCR & Resilient Parsing:** Digital PDFs extract cleanly via `pymupdf4llm`; only image-only pages (`< 40` chars) invoke `rapidocr-onnxruntime` on CPU (capped at `MAX_OCR_PAGES = 20` per PDF, logging huge scanned PDFs to `skipped_large_ocr.log`). Encrypted or unreadable PDFs are logged to `skipped_encrypted.log` without interrupting runs.
 - **Hybrid Retrieval (RRF):** Combines SQLite `FTS5` lexical matching with `sqlite-vec` cosine similarity fused via Reciprocal Rank Fusion (RRF), capped at 5,000 characters per tool response to protect local LLM context budgets.
@@ -55,6 +56,7 @@ rag-kb/
 ├── schema.py                  # Shared SQLite WAL, FTS5, and sqlite-vec schema contract
 ├── indexer.py                 # Incremental in-place parser, chunker & Ollama embedder
 ├── retrieval.py               # Hybrid BM25 + sqlite-vec RRF search engine (read-only)
+├── ask_gemma4.py              # Grounded local RAG Q&A CLI (gemma4-12b-rag:latest)
 ├── mcp_server.py              # Dual-transport MCP 2.x server (--http / --stdio)
 ├── parsers/                   # Format-specific extractors (PDF/OCR, Office, web/text)
 ├── rag-filters.txt            # rclone include/exclude rules (skips media & Personal Vault)
@@ -80,7 +82,7 @@ rag-kb/
 | :--- | :--- |
 | `search_knowledgebase(query, source_filter="", ext_filter="", top_k=6)` | Hybrid BM25 + vector search with RRF fusion; filterable by `source_origin` (`gdrive`, `onedrive`, `manual`, etc.) and extension, returning snippets with `rel_path`, `source_origin`, `page_or_slide`, `chunk_id`, and score. |
 | `get_chunk_context(chunk_id, window=1)` | Fetches adjacent chunks from the same document for expanded reading. |
-| `kb_stats()` | Returns indexed file counts by origin/extension, total chunks, last sync timestamp, and skipped encrypted PDF count. |
+| `kb_stats()` | Returns indexed file counts by origin/extension, total chunks, `embed_model`, `embed_dim`, last sync timestamp, and skipped encrypted PDF count. |
 
 ---
 
@@ -122,6 +124,10 @@ rag-kb/
 
 ## Operations & Maintenance
 
+- **Ask grounded questions locally via Gemma 4 (`gemma4-12b-rag:latest`):**
+  ```bash
+  ~/rag-kb/.venv/bin/python ~/rag-kb/ask_gemma4.py --top-k 6 "How do I configure vCenter HA and DRS?"
+  ```
 - **Check index stats and skipped password-protected PDFs:**
   ```bash
   ~/rag-kb/.venv/bin/python ~/rag-kb/indexer.py --stats

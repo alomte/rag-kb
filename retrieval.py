@@ -13,12 +13,13 @@ import httpx
 
 from schema import (
     DB_PATH,
-    EMBED_DIM,
     EMBED_KEEP_ALIVE,
-    EMBED_MODEL,
     MAX_TOOL_RESPONSE_CHARS,
     OLLAMA_URL,
+    RAG_EMBED_DIM,
+    RAG_EMBED_MODEL,
     SKIPPED_ENCRYPTED_LOG,
+    format_query_for_embedding,
     get_connection,
     serialize_f32,
 )
@@ -28,6 +29,10 @@ logger = logging.getLogger(__name__)
 RRF_K = 60
 EMBED_TIMEOUT_SECONDS = 15.0
 _TRUNCATION_SUFFIX = "\n...[truncated to 5000 chars]"
+
+
+class EmbedModelMismatchError(RuntimeError):
+    """Raised when an index database's embed_model/dim conflicts with active configuration."""
 
 
 def cap_response(text: str, max_chars: int = MAX_TOOL_RESPONSE_CHARS) -> str:
@@ -70,16 +75,23 @@ def _normalize_filters(source_filter: str, ext_filter: str) -> tuple[str, str, s
 def embed_query(
     query: str,
     *,
+    task: str = "search result",
     ollama_url: str = OLLAMA_URL,
-    embed_model: str = EMBED_MODEL,
+    embed_model: str = RAG_EMBED_MODEL,
+    embed_dim: int = RAG_EMBED_DIM,
     keep_alive: str = EMBED_KEEP_ALIVE,
     timeout: float = EMBED_TIMEOUT_SECONDS,
 ) -> list[float]:
-    """Embed a search query via Ollama /api/embed."""
+    """Embed a search query via Ollama /api/embed using EmbeddingGemma 2 task prefix when applicable."""
+    formatted_input = format_query_for_embedding(
+        query,
+        task=task,
+        embed_model=embed_model,
+    )
     url = f"{ollama_url.rstrip('/')}/api/embed"
     payload = {
         "model": embed_model,
-        "input": query,
+        "input": formatted_input,
         "keep_alive": keep_alive,
     }
     resp = httpx.post(url, json=payload, timeout=timeout)
@@ -89,9 +101,45 @@ def embed_query(
     if not embeddings or not isinstance(embeddings, list):
         raise ValueError(f"Unexpected Ollama /api/embed response keys: {list(data.keys())}")
     vec = embeddings[0]
-    if len(vec) != EMBED_DIM:
-        raise ValueError(f"Expected {EMBED_DIM}-dim embedding, got {len(vec)}")
+    if len(vec) != embed_dim:
+        raise ValueError(f"Expected {embed_dim}-dim embedding, got {len(vec)}")
     return vec
+
+
+def _verify_embed_model_compatibility(
+    conn: sqlite3.Connection,
+    *,
+    db_path: Path,
+    expected_model: str,
+    expected_dim: int,
+) -> None:
+    """Verify kb_meta.embed_model (and dim) match active config before vector queries."""
+    meta_rows = conn.execute(
+        "SELECT key, value FROM kb_meta WHERE key IN ('embed_model', 'embed_dim')"
+    ).fetchall()
+    meta = {row["key"]: row["value"] for row in meta_rows}
+
+    recorded_model = meta.get("embed_model")
+    if recorded_model is not None:
+        if recorded_model != expected_model:
+            raise EmbedModelMismatchError(
+                f"Embedding model mismatch for {db_path}: index kb_meta.embed_model="
+                f"{recorded_model!r} != active RAG_EMBED_MODEL={expected_model!r}."
+            )
+    else:
+        has_files = conn.execute("SELECT 1 FROM files LIMIT 1").fetchone() is not None
+        if has_files and expected_model != "nomic-embed-text":
+            raise EmbedModelMismatchError(
+                f"Embedding model mismatch for {db_path}: index has no kb_meta.embed_model "
+                f"(legacy nomic-embed-text), which does not match active RAG_EMBED_MODEL={expected_model!r}."
+            )
+
+    recorded_dim = meta.get("embed_dim")
+    if recorded_dim is not None and str(recorded_dim) != str(expected_dim):
+        raise EmbedModelMismatchError(
+            f"Embedding dimension mismatch for {db_path}: index kb_meta.embed_dim="
+            f"{recorded_dim!r} != active RAG_EMBED_DIM={expected_dim!r}."
+        )
 
 
 def _bm25_search(
@@ -247,50 +295,62 @@ def _format_search_results(
     return cap_response("\n\n".join(blocks))
 
 
-def search_knowledgebase(
+def retrieve_chunks(
     query: str,
     source_filter: str = "",
     ext_filter: str = "",
     top_k: int = 6,
     *,
+    task: str = "search result",
     db_path: Path | str = DB_PATH,
+    embed_model: str = RAG_EMBED_MODEL,
+    embed_dim: int = RAG_EMBED_DIM,
     embed_fn: Any = None,
-) -> str:
-    """Search the knowledgebase using hybrid BM25 + vector cosine similarity fused via RRF."""
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Run hybrid BM25 + vector RRF search and return structured chunk dicts."""
     cleaned_query = query.strip()
     if not cleaned_query:
-        return "Please provide a non-empty search query."
+        return [], None
 
     src, ext, filter_err = _normalize_filters(source_filter, ext_filter)
     if filter_err:
-        return filter_err
+        raise ValueError(filter_err)
 
     clamped_k = max(1, min(int(top_k), 20))
     candidate_k = max(clamped_k * 4, 24)
 
     path = Path(db_path)
     if not path.is_file():
-        return f"Knowledgebase index not found at {path}. Run the indexer first."
+        raise FileNotFoundError(f"Knowledgebase index not found at {path}. Run the indexer first.")
 
     fts_query = escape_fts5_query(cleaned_query)
 
-    try:
-        with closing(get_connection(path, read_only=True)) as conn:
-            bm25_rows = _bm25_search(conn, fts_query, src, ext, candidate_k)
+    with closing(get_connection(path, read_only=True)) as conn:
+        _verify_embed_model_compatibility(
+            conn,
+            db_path=path,
+            expected_model=embed_model,
+            expected_dim=embed_dim,
+        )
+        bm25_rows = _bm25_search(conn, fts_query, src, ext, candidate_k)
 
-            vec_rows: list[dict[str, Any]] = []
-            vec_fallback_note: str | None = None
-            try:
-                embedder = embed_fn or embed_query
-                query_vec = embedder(cleaned_query)
-                query_blob = serialize_f32(query_vec)
-                vec_rows = _vector_search(conn, query_blob, src, ext, candidate_k)
-            except Exception as exc:
-                logger.warning("Vector search failed (%s); falling back to BM25 only.", exc)
-                vec_fallback_note = "[Note: vector embedding unavailable; showing BM25 lexical results only.]"
-    except sqlite3.Error as exc:
-        logger.error("Database error during search_knowledgebase: %s", exc)
-        return f"Knowledgebase search failed due to database error: {exc}"
+        vec_rows: list[dict[str, Any]] = []
+        vec_fallback_note: str | None = None
+        try:
+            if embed_fn is not None:
+                query_vec = embed_fn(cleaned_query)
+            else:
+                query_vec = embed_query(
+                    cleaned_query,
+                    task=task,
+                    embed_model=embed_model,
+                    embed_dim=embed_dim,
+                )
+            query_blob = serialize_f32(query_vec, embed_dim=embed_dim)
+            vec_rows = _vector_search(conn, query_blob, src, ext, candidate_k)
+        except Exception as exc:
+            logger.warning("Vector search failed (%s); falling back to BM25 only.", exc)
+            vec_fallback_note = "[Note: vector embedding unavailable; showing BM25 lexical results only.]"
 
     by_id: dict[int, dict[str, Any]] = {}
     bm25_ranks: dict[int, int] = {}
@@ -320,7 +380,47 @@ def search_knowledgebase(
         scored.append(entry)
 
     scored.sort(key=lambda item: (-item["rrf_score"], item["_best_rank"], int(item["chunk_id"])))
-    top_results = scored[:clamped_k]
+    return scored[:clamped_k], vec_fallback_note
+
+
+def search_knowledgebase(
+    query: str,
+    source_filter: str = "",
+    ext_filter: str = "",
+    top_k: int = 6,
+    *,
+    task: str = "search result",
+    db_path: Path | str = DB_PATH,
+    embed_model: str = RAG_EMBED_MODEL,
+    embed_dim: int = RAG_EMBED_DIM,
+    embed_fn: Any = None,
+) -> str:
+    """Search the knowledgebase using hybrid BM25 + vector cosine similarity fused via RRF."""
+    cleaned_query = query.strip()
+    if not cleaned_query:
+        return "Please provide a non-empty search query."
+
+    src, ext, filter_err = _normalize_filters(source_filter, ext_filter)
+    if filter_err:
+        return filter_err
+
+    try:
+        top_results, vec_fallback_note = retrieve_chunks(
+            cleaned_query,
+            source_filter=src,
+            ext_filter=ext,
+            top_k=top_k,
+            task=task,
+            db_path=db_path,
+            embed_model=embed_model,
+            embed_dim=embed_dim,
+            embed_fn=embed_fn,
+        )
+    except FileNotFoundError as exc:
+        return str(exc)
+    except sqlite3.Error as exc:
+        logger.error("Database error during search_knowledgebase: %s", exc)
+        return f"Knowledgebase search failed due to database error: {exc}"
 
     return _format_search_results(
         cleaned_query,
@@ -460,15 +560,29 @@ def kb_stats(
     total_bytes = int(totals["total_bytes"]) if totals else 0
     total_chunks = int(total_chunks_row["chunk_count"]) if total_chunks_row else 0
 
+    embed_model = (
+        meta["embed_model"][0]
+        if "embed_model" in meta
+        else ("unrecorded (legacy nomic-embed-text)" if total_files > 0 else RAG_EMBED_MODEL)
+    )
+    embed_dim = meta["embed_dim"][0] if "embed_dim" in meta else str(RAG_EMBED_DIM)
+    built_at = meta["built_at"][0] if "built_at" in meta else None
+
     lines = [
         "Knowledgebase Statistics:",
         f"- Total indexed files: {total_files} ({total_bytes / (1024 * 1024):.2f} MiB)",
         f"- Total chunks: {total_chunks}",
+        f"- embed_model: {embed_model}",
+        f"- embed_dim: {embed_dim}",
         f"- Last sync timestamp: {last_sync}",
         f"- Skipped encrypted PDFs: {skipped_count}",
+    ]
+    if built_at:
+        lines.insert(5, f"- Built at: {built_at}")
+    lines.extend([
         "",
         "Files by source_origin:",
-    ]
+    ])
     if by_source:
         for row in by_source:
             lines.append(

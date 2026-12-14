@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import Sequence
@@ -44,9 +45,76 @@ SKIPPED_ENCRYPTED_LOG = Path(
 SYNC_LOG_PATH = Path(os.environ.get("RAG_SYNC_LOG", str(INDEX_DIR / "sync.log")))
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://192.168.29.113:11434").rstrip("/")
-EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
-EMBED_KEEP_ALIVE = os.environ.get("EMBED_KEEP_ALIVE", "5m")
-EMBED_DIM = 768
+DEFAULT_EMBED_MODEL = "embeddinggemma-2:latest"
+DEFAULT_LLM_MODEL = "gemma4-12b-rag:latest"
+RAG_EMBED_MODEL = (
+    os.environ.get("RAG_EMBED_MODEL")
+    or os.environ.get("EMBED_MODEL")
+    or DEFAULT_EMBED_MODEL
+).strip()
+EMBED_MODEL = RAG_EMBED_MODEL
+RAG_EMBED_DIM = int(os.environ.get("RAG_EMBED_DIM") or os.environ.get("EMBED_DIM") or "768")
+EMBED_DIM = RAG_EMBED_DIM
+RAG_LLM_MODEL = (os.environ.get("RAG_LLM_MODEL") or DEFAULT_LLM_MODEL).strip()
+EMBED_KEEP_ALIVE = os.environ.get("EMBED_KEEP_ALIVE", "10m")
+
+DOC_PREFIX_SCHEME = "title: {title} | text: {text}"
+QUERY_PREFIX_SCHEME = "task: {task} | query: {query}"
+QUERY_TASKS: dict[str, str] = {
+    "search result": "search result",
+    "question answering": "question answering",
+    "code retrieval": "code retrieval",
+}
+
+
+def is_embeddinggemma_model(embed_model: str) -> bool:
+    """Return True when embed_model uses EmbeddingGemma 2 task prefixes."""
+    return embed_model.strip().lower().startswith("embeddinggemma")
+
+
+def clean_doc_title(rel_path: str | None) -> str:
+    """Derive a clean document title from rel_path, or 'none' if unavailable."""
+    if not rel_path:
+        return "none"
+    stem = Path(rel_path).stem
+    cleaned = re.sub(r"_+", " ", stem)
+    cleaned = cleaned.replace("|", " ").replace("\r", " ").replace("\n", " ")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or "none"
+
+
+def format_document_for_embedding(
+    chunk_text: str,
+    title: str | None = None,
+    *,
+    embed_model: str = RAG_EMBED_MODEL,
+) -> str:
+    """Format a document chunk with EmbeddingGemma 2's title/text prefix when applicable."""
+    if not is_embeddinggemma_model(embed_model):
+        return chunk_text
+    safe_title = ""
+    if title:
+        safe_title = title.replace("|", " ").replace("\r", " ").replace("\n", " ")
+        safe_title = re.sub(r"\s+", " ", safe_title).strip()
+    if not safe_title:
+        safe_title = "none"
+    return f"title: {safe_title} | text: {chunk_text}"
+
+
+def format_query_for_embedding(
+    query: str,
+    *,
+    task: str = "search result",
+    embed_model: str = RAG_EMBED_MODEL,
+) -> str:
+    """Format a search query with EmbeddingGemma 2's task/query prefix when applicable."""
+    if not is_embeddinggemma_model(embed_model):
+        return query
+    normalized_task = task.strip().lower()
+    if normalized_task not in QUERY_TASKS:
+        valid = ", ".join(sorted(QUERY_TASKS))
+        raise ValueError(f"Unsupported EmbeddingGemma query task {task!r}; expected one of: {valid}")
+    return f"task: {QUERY_TASKS[normalized_task]} | query: {query}"
 
 VALID_SOURCES: tuple[str, ...] = ("gdrive", "onedrive", "manual")
 SUPPORTED_EXTENSIONS: tuple[str, ...] = (
@@ -238,8 +306,8 @@ def init_db(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
     return conn
 
 
-def serialize_f32(vector: Sequence[float]) -> bytes:
-    """Serialize a 768-dim float vector for sqlite-vec insertion/querying."""
-    if len(vector) != EMBED_DIM:
-        raise ValueError(f"Expected {EMBED_DIM}-dim embedding, got {len(vector)}")
+def serialize_f32(vector: Sequence[float], *, embed_dim: int = RAG_EMBED_DIM) -> bytes:
+    """Serialize a float vector for sqlite-vec insertion/querying."""
+    if len(vector) != embed_dim:
+        raise ValueError(f"Expected {embed_dim}-dim embedding, got {len(vector)}")
     return sqlite_vec.serialize_float32(list(vector))

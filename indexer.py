@@ -19,14 +19,19 @@ from parsers import ParsedSegment, parse_file
 from schema import (
     DB_PATH,
     DOCS_ROOT,
-    EMBED_DIM,
+    DOC_PREFIX_SCHEME,
     EMBED_KEEP_ALIVE,
-    EMBED_MODEL,
     OLLAMA_URL,
+    QUERY_PREFIX_SCHEME,
+    RAG_EMBED_DIM,
+    RAG_EMBED_MODEL,
     SKIPPED_ENCRYPTED_LOG,
     SUPPORTED_EXTENSIONS,
+    clean_doc_title,
+    format_document_for_embedding,
     get_connection,
     init_db,
+    is_embeddinggemma_model,
     serialize_f32,
 )
 
@@ -220,7 +225,8 @@ class OllamaEmbedder:
     def __init__(
         self,
         ollama_url: str = OLLAMA_URL,
-        model: str = EMBED_MODEL,
+        model: str = RAG_EMBED_MODEL,
+        embed_dim: int = RAG_EMBED_DIM,
         keep_alive: str = EMBED_KEEP_ALIVE,
         batch_size: int = EMBED_BATCH_SIZE,
         max_retries: int = EMBED_MAX_RETRIES,
@@ -229,6 +235,7 @@ class OllamaEmbedder:
     ) -> None:
         self.endpoint = f"{ollama_url.rstrip('/')}/api/embed"
         self.model = model
+        self.embed_dim = embed_dim
         self.keep_alive = keep_alive
         self.batch_size = batch_size
         self.max_retries = max_retries
@@ -272,9 +279,9 @@ class OllamaEmbedder:
                         f"Unexpected Ollama embed response: expected {len(texts)} embeddings"
                     )
                 for vec in embeddings:
-                    if len(vec) != EMBED_DIM:
+                    if len(vec) != self.embed_dim:
                         raise RuntimeError(
-                            f"Expected {EMBED_DIM}-dim embedding, got {len(vec)}"
+                            f"Expected {self.embed_dim}-dim embedding, got {len(vec)}"
                         )
                 return embeddings
             except ValueError:
@@ -308,9 +315,19 @@ class OllamaEmbedder:
                     try:
                         all_embeddings.extend(self._post_batch([item]))
                     except ValueError:
-                        # Dense non-prose tokens (e.g. hex/logs): trim safely to fit 2048-token limit
-                        trimmed = item[:1600]
-                        all_embeddings.extend(self._post_batch([trimmed]))
+                        # Dense non-prose tokens (e.g. hex/logs): try 4000 chars first, then tighter fallbacks
+                        embedded = False
+                        for trim_limit in (4000, 2400, 1600):
+                            if len(item) <= trim_limit:
+                                continue
+                            try:
+                                all_embeddings.extend(self._post_batch([item[:trim_limit]]))
+                                embedded = True
+                                break
+                            except ValueError:
+                                continue
+                        if not embedded:
+                            all_embeddings.extend(self._post_batch([item[:1000]]))
         return all_embeddings
 
 
@@ -339,6 +356,8 @@ def _upsert_file_chunks(
     chunks: Sequence[ChunkDraft],
     embeddings: Sequence[Sequence[float]],
     indexed_at: str,
+    *,
+    embed_dim: int = RAG_EMBED_DIM,
 ) -> int:
     """Atomically replace file, chunk, and vector rows for one document."""
     with conn:
@@ -409,7 +428,7 @@ def _upsert_file_chunks(
             chunk_id = int(cur.lastrowid)
             conn.execute(
                 "INSERT INTO chunks_vec (chunk_id, embedding) VALUES (?, ?)",
-                (chunk_id, serialize_f32(vector)),
+                (chunk_id, serialize_f32(vector, embed_dim=embed_dim)),
             )
 
     return file_id
@@ -428,6 +447,27 @@ def _set_kb_meta(conn: sqlite3.Connection, key: str, value: str, updated_at: str
     )
 
 
+def _verify_index_embed_model(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    embed_model: str,
+    embed_dim: int,
+) -> None:
+    """Prevent mixing vectors from different embedding models in the same DB."""
+    row = conn.execute("SELECT value FROM kb_meta WHERE key = 'embed_model'").fetchone()
+    if row is not None and row["value"] != embed_model:
+        raise RuntimeError(
+            f"Refusing to index into {db_path}: existing kb_meta.embed_model={row['value']!r} "
+            f"does not match active RAG_EMBED_MODEL={embed_model!r}."
+        )
+    dim_row = conn.execute("SELECT value FROM kb_meta WHERE key = 'embed_dim'").fetchone()
+    if dim_row is not None and str(dim_row["value"]) != str(embed_dim):
+        raise RuntimeError(
+            f"Refusing to index into {db_path}: existing kb_meta.embed_dim={dim_row['value']!r} "
+            f"does not match active RAG_EMBED_DIM={embed_dim!r}."
+        )
+
+
 def run_index(
     *,
     docs_root: Path = DOCS_ROOT,
@@ -435,6 +475,8 @@ def run_index(
     skipped_log_path: Path = SKIPPED_ENCRYPTED_LOG,
     limit: int | None = None,
     dry_run: bool = False,
+    embed_model: str = RAG_EMBED_MODEL,
+    embed_dim: int = RAG_EMBED_DIM,
     embed_fn: Callable[[Sequence[str]], list[list[float]]] | None = None,
 ) -> IndexStats:
     """Run incremental indexing (or dry-run inspection) over DOCS_ROOT."""
@@ -454,11 +496,12 @@ def run_index(
             existing_files = _load_existing_files(conn)
     else:
         conn = init_db(db_path)
+        _verify_index_embed_model(conn, db_path, embed_model, embed_dim)
         existing_files = _load_existing_files(conn)
 
     embedder_ctx: OllamaEmbedder | None = None
     if not dry_run and embed_fn is None:
-        embedder_ctx = OllamaEmbedder()
+        embedder_ctx = OllamaEmbedder(model=embed_model, embed_dim=embed_dim)
         embed_fn = embedder_ctx.embed_texts
 
     processed_budget = 0
@@ -516,8 +559,17 @@ def run_index(
                 continue
 
             chunks = chunk_segments(parse_result.segments)
+            doc_title = clean_doc_title(file_info.rel_path)
+            embed_inputs = [
+                format_document_for_embedding(
+                    c.content,
+                    title=doc_title,
+                    embed_model=embed_model,
+                )
+                for c in chunks
+            ]
             try:
-                embeddings = embed_fn([c.content for c in chunks]) if chunks else []
+                embeddings = embed_fn(embed_inputs) if chunks else []
             except Exception as exc:
                 print(
                     f"Error embedding {file_info.rel_path}: {exc}",
@@ -536,6 +588,7 @@ def run_index(
                 chunks=chunks,
                 embeddings=embeddings,
                 indexed_at=now_iso,
+                embed_dim=embed_dim,
             )
             stats.chunks_written += len(chunks)
             if existing_id is None:
@@ -562,7 +615,18 @@ def run_index(
 
         if not dry_run and conn is not None:
             now_iso = datetime.now(timezone.utc).isoformat()
+            doc_scheme = DOC_PREFIX_SCHEME if is_embeddinggemma_model(embed_model) else "none"
+            query_scheme = QUERY_PREFIX_SCHEME if is_embeddinggemma_model(embed_model) else "none"
             with conn:
+                _set_kb_meta(conn, "embed_model", embed_model, now_iso)
+                _set_kb_meta(conn, "embed_dim", str(embed_dim), now_iso)
+                _set_kb_meta(conn, "doc_prefix_scheme", doc_scheme, now_iso)
+                _set_kb_meta(conn, "query_prefix_scheme", query_scheme, now_iso)
+                existing_built_at = conn.execute(
+                    "SELECT value FROM kb_meta WHERE key = 'built_at'"
+                ).fetchone()
+                if existing_built_at is None:
+                    _set_kb_meta(conn, "built_at", now_iso, now_iso)
                 _set_kb_meta(conn, "last_sync_at", now_iso, now_iso)
                 if limit is None:
                     _set_kb_meta(
@@ -660,7 +724,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--db-path",
         type=Path,
         default=DB_PATH,
-        help=argparse.SUPPRESS,
+        help=f"SQLite index database path (default: {DB_PATH}).",
+    )
+    parser.add_argument(
+        "--embed-model",
+        default=RAG_EMBED_MODEL,
+        help=f"Ollama embedding model name (default: {RAG_EMBED_MODEL}).",
     )
     parser.add_argument(
         "--skipped-log",
@@ -685,6 +754,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         skipped_log_path=args.skipped_log,
         limit=args.limit,
         dry_run=args.dry_run,
+        embed_model=args.embed_model,
     )
     mode = "dry-run" if stats.dry_run else "index"
     print(
