@@ -50,13 +50,14 @@ A zero-duplication, in-place personal Retrieval-Augmented Generation (RAG) pipel
 rag-kb/
 ├── .env                       # Local Bearer token & host vars (gitignored, chmod 600)
 ├── .env.example               # Tracked environment template
-├── .gitignore                 # Excludes .env, .venv/, *.db, logs, caches
+├── .gitignore                 # Excludes .env, .venv/, *.db, logs, caches, passwords.txt
 ├── README.md                  # Architecture, setup, operations & security guide
 ├── requirements.txt           # Python dependencies snapshot
 ├── schema.py                  # Shared SQLite WAL, FTS5, and sqlite-vec schema contract
 ├── indexer.py                 # Incremental in-place parser, chunker & Ollama embedder
 ├── retrieval.py               # Hybrid BM25 + sqlite-vec RRF search engine (read-only)
 ├── ask_gemma4.py              # Grounded local RAG Q&A CLI (gemma4-12b-rag:latest)
+├── unlock_pdfs.py             # Batch password-protected PDF unlocker into manual/
 ├── mcp_server.py              # Dual-transport MCP 2.x server (--http / --stdio)
 ├── parsers/                   # Format-specific extractors (PDF/OCR, Office, web/text)
 ├── rag-filters.txt            # rclone include/exclude rules (skips media & Personal Vault)
@@ -132,6 +133,13 @@ rag-kb/
   ```bash
   ~/rag-kb/.venv/bin/python ~/rag-kb/indexer.py --stats
   wc -l /mnt/vm-storage/rag-index/skipped_encrypted.log
+  ```
+- **Batch-unlock password-protected PDFs into `manual/`:**
+  Place candidate passwords (one per line) in `~/rag-kb/passwords.txt` (gitignored), preview matches, then write unlocked `*_nopass.pdf` copies under `/mnt/vm-storage/rag-docs/manual/` and re-index:
+  ```bash
+  ~/rag-kb/.venv/bin/python ~/rag-kb/unlock_pdfs.py --dry-run
+  ~/rag-kb/.venv/bin/python ~/rag-kb/unlock_pdfs.py
+  ~/rag-kb/.venv/bin/python ~/rag-kb/indexer.py
   ```
 - **Monitor sync/index logs:**
   ```bash
